@@ -1,0 +1,555 @@
+---
+title: "Clustering weather data to find seasons"
+format:
+  html:
+    code-fold: true
+    code-summary: "Show the code"
+execute:
+  warning: false
+lightbox: true
+fig-width: 7
+fig-height: 7
+draft: true
+author: Conor Tompkins
+tags: [Pittsburgh, Weather, R]
+categories: [Pittsburgh, Weather, R]
+---
+
+```{r}
+library(tidyverse)
+library(arrow)
+library(paletteer)
+library(scales)
+library(tidyclust)
+library(glue)
+library(patchwork)
+library(ggforce)
+library(slider)
+library(broom)
+# ggraph
+library(ggraph)
+library(tidygraph)
+library(patchwork)
+
+set.seed(1234)
+
+options(scipen = 999, digits = 4)
+
+theme_set(theme_bw())
+```
+
+```{r read_data}
+weather_files <-list.files("/Users/conorotompkins/Documents/github_repos/ctompkins_quarto_blog/posts/pittsburgh_weather_clustering/post_data/era5",
+  full.names = TRUE,
+  pattern = ".parquet"
+)
+
+weather_data <- open_dataset(weather_files) |>
+  collect() |>
+  mutate(
+    decade = year(date) %/% 10,
+    decade = str_c(decade, "0s"),
+    year = year(date),
+    yday = yday(date),
+    month = month(date, label = TRUE, abbr = TRUE),
+    mday = mday(date)
+  ) |>
+  mutate(location = "Pittsburgh, PA", .before = 1) |>
+  select(location, date, decade, year, month, yday, mday, everything()) |>
+filter(date < "2026-09-25")
+
+glimpse(weather_data)
+```
+
+```{r}
+pca_inputs <- weather_data |>
+  select(
+    daily_temperature_2m_mean,
+    daily_dew_point_2m_mean,
+    daily_relative_humidity_2m_mean,
+    daily_sunshine_duration,
+    daily_rain_sum,
+    daily_snowfall_sum,
+    daily_precipitation_hours,
+    daily_wind_speed_10m_mean,
+    daily_wind_gusts_10m_max,
+    daily_shortwave_radiation_sum,
+    daily_et0_fao_evapotranspiration,
+    daily_cloud_cover_mean,
+    daily_relative_humidity_2m_mean,
+    daily_pressure_msl_mean,
+    daily_vapour_pressure_deficit_max,
+    daily_soil_moisture_0_to_7cm_mean,
+    daily_soil_moisture_28_to_100cm_mean,
+    daily_soil_temperature_0_to_7cm_mean,
+    daily_soil_temperature_28_to_100cm_mean
+  ) |>
+  select(where(is.numeric))
+
+glimpse(pca_inputs)
+```
+
+```{r}
+pca_fit <- prcomp(pca_inputs, scale = TRUE)
+
+weather_data_pca <- pca_fit |>
+  augment(weather_data) |>
+  rename_with(~ str_replace(.x, "^.fittedPC", "pc")) |>
+  select(date:mday, pc1:pc4)
+```
+
+### Clustering
+
+In this section, I use the principal components to group the days into clusters. First, I sample the data and cluster it with a variety of methods. I then visually compare the dendrograms to find which method created the most reasonable-looking clusters.
+
+```{r}
+# test multiple clustering algorithms
+
+methods <- c(
+  "ward.D",
+  "ward.D2",
+  "single",
+  "complete",
+  "average",
+  "mcquitty",
+  "median",
+  "centroid"
+)
+
+cluster_specs <- map(
+  methods,
+  ~ hier_clust(
+    num_clusters = 4,
+    linkage_method = .x
+  )
+) |>
+  set_names(methods)
+
+cluster_specs
+
+fit_cluster <- function(x) {
+  x |>
+    fit(
+      ~ pc1 + pc2 + pc3 + pc4,
+      data = weather_data_pca |>
+        select(year, month, pc1:pc4) |>
+        group_by(year, month) |>
+        slice_sample(prop = .3) |> #hclust is slow with large data, so sample
+        ungroup() |>
+        select(-c(year, month))
+    )
+}
+
+fitted_clusters <- cluster_specs |>
+  map(fit_cluster)
+
+names(fitted_clusters)
+```
+
+```{r}
+method_tbl <- tibble(method = methods, cluster_fit = fitted_clusters)
+
+get_dendrogram <- function(x) {
+  x |>
+    pluck("fit") |>
+    as.dendrogram()
+}
+
+plot_dendrogram <- function(x, method, height_cut = 0) {
+  x |>
+    as_tbl_graph() |>
+    filter(height > height_cut) |>
+    ggraph(layout = "dendrogram", height = height) +
+    geom_edge_elbow() +
+    labs(title = method)
+}
+
+plot_dendrogram <- possibly(plot_dendrogram)
+
+method_tbl <- method_tbl |>
+  mutate(
+    dendrogram = map(cluster_fit, get_dendrogram),
+    plot = pmap(list(dendrogram, method), plot_dendrogram)
+  )
+
+method_tbl
+
+compare_methods_plot <- method_tbl |>
+  pull(plot) |>
+  compact() |>
+  wrap_plots(ncol = 3)
+
+compare_methods_plot
+
+method_tbl |>
+  filter(method == "ward.D2") |>
+  pull(plot)
+```
+
+```{r}
+# Prune a dendrogram to the height at which it splits into `num_clusters`
+# branches, returning a tbl_graph with one leaf per cluster (labeled with
+# its cluster id and member count).
+cut_dendrogram <- function(x, num_clusters) {
+  hc <- x |> pluck("fit")
+  dend <- x |> get_dendrogram()
+
+  # Cut midway between the heights of the (num_clusters - 1)th and
+  # num_clusters-th highest merges, which splits the tree into
+  # exactly num_clusters branches
+  h_sorted <- sort(hc$height, decreasing = TRUE)
+  h_cut <- mean(h_sorted[(num_clusters - 1):num_clusters])
+
+  cut_result <- cut(dend, h = h_cut)
+
+  cluster_assign <- tibble(
+    label = hc$labels,
+    cluster = factor(cutree(hc, k = num_clusters))
+  )
+
+  cluster_sizes <- cluster_assign |>
+    count(cluster, name = "cluster_size")
+
+  # Each lower subtree should be cluster-homogeneous at this cut height;
+  # identify which cluster it represents
+  branch_cluster <- map_chr(cut_result$lower, function(subtree) {
+    ids <- unique(cluster_assign$cluster[match(
+      labels(subtree),
+      cluster_assign$label
+    )])
+    if (length(ids) > 1) {
+      warning(
+        "A branch spans multiple clusters; cut height may not cleanly separate clusters."
+      )
+    }
+    as.character(ids[1])
+  })
+
+  branch_tbl <- tibble(
+    label = str_c("Branch ", seq_along(cut_result$lower)),
+    cluster = factor(branch_cluster, levels = levels(cluster_assign$cluster))
+  ) |>
+    left_join(cluster_sizes, by = "cluster")
+
+  cut_result$upper |>
+    as_tbl_graph() |>
+    activate(nodes) |>
+    left_join(branch_tbl, by = "label")
+}
+
+plot_cut_dendrogram <- function(
+  x,
+  num_clusters,
+  method = NULL,
+  size_by_members = TRUE
+) {
+  g <- cut_dendrogram(x, num_clusters)
+
+  p <- g |>
+    ggraph(layout = "dendrogram", height = height) +
+    geom_edge_elbow() +
+    labs(title = method, color = "Cluster") +
+    theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())
+
+  if (size_by_members) {
+    p <- p +
+      geom_node_point(aes(
+        color = cluster,
+        size = cluster_size,
+        filter = leaf
+      )) +
+      labs(size = "Cluster size")
+  } else {
+    p <- p +
+      geom_node_point(aes(color = cluster, filter = leaf), size = 4)
+  }
+
+  p
+}
+
+plot_cut_dendrogram <- possibly(plot_cut_dendrogram)
+
+hc_fit <- method_tbl |>
+  filter(method == "ward.D2") |>
+  pull(cluster_fit) |>
+  pluck("ward.D2")
+
+str(hc_fit)
+
+# is this redundant? can i just use the fit from method_tbl?
+# hc_fit <- hier_clust(
+#   num_clusters = 4,
+#   linkage_method = "ward.D2"
+# ) |>
+#   fit(
+#     ~ pc1 + pc2 + pc3 + pc4,
+#     data = weather_data_pca |>
+#       select(year, month, pc1:pc4) |>
+#       group_by(year, month) |>
+#       slice_sample(prop = .3) |> #hclust is slow with large data, so sample
+#       ungroup() |>
+#       select(-c(year, month))
+#   )
+```
+
+```{r}
+#| cache: true
+cluster_assignments <- bind_cols(
+  weather_data_pca,
+  predict(hc_fit, weather_data_pca)
+) |>
+  rename(.cluster = .pred_cluster)
+```
+
+```{r}
+cluster_assignments |>
+  count(.cluster)
+
+cluster_assignments |>
+  filter(yday <= 365) |>
+  ggplot(aes(x = yday, y = year, fill = .cluster)) +
+  geom_tile() +
+  scale_x_continuous(expand = expansion(mult = 0)) +
+  scale_y_reverse(expand = expansion(mult = 0))
+
+cluster_assignments |>
+  ggplot(aes(pc1, pc2)) +
+  geom_mark_hull(
+    aes(fill = .cluster, color = .cluster),
+    concavity = 3,
+    alpha = .4
+  ) +
+  geom_label(
+    data = extract_centroids(hc_fit),
+    aes(label = .cluster, fill = .cluster)
+  ) +
+  labs(
+    subtitle = pc_label("pc2") |> str_wrap(70),
+    x = pc_label("pc1") |> str_wrap(70),
+    y = "PC2",
+    color = "Cluster",
+    fill = "Cluster"
+  )
+```
+
+```{r}
+seasons <- c(
+  "Winter (dry)",
+  "Cool and wet",
+  "Spring/Fall",
+  "Summer"
+)
+
+cluster_pal <- c(
+  "lightblue",
+  "blue",
+  "lightgreen",
+  "red"
+)
+
+show_col(cluster_pal)
+
+cluster_labels <- tibble(
+  .cluster = c(str_c("Cluster", 1:4, sep = "_") |> factor()),
+  .cluster_label = factor(
+    seasons,
+    levels = seasons
+  )
+)
+
+cluster_assignments <- left_join(cluster_assignments, cluster_labels)
+
+levels(cluster_assignments$.cluster_label)
+
+cluster_centroids <- extract_centroids(hc_fit) |>
+  left_join(cluster_labels)
+
+cluster_scatter <- cluster_assignments |>
+  ggplot(aes(pc1, pc2)) +
+  geom_mark_hull(
+    aes(fill = .cluster_label, color = .cluster_label),
+    concavity = 3,
+    alpha = .05
+  ) +
+  geom_point(aes(color = .cluster_label), alpha = .1) +
+  geom_label(
+    data = cluster_centroids,
+    aes(label = .cluster_label, fill = .cluster_label)
+  ) +
+  scale_fill_manual(values = cluster_pal) +
+  scale_color_manual(values = cluster_pal) +
+  labs(
+    subtitle = pc_label("pc2") |> str_wrap(70),
+    x = pc_label("pc1") |> str_wrap(70),
+    y = "PC2",
+    color = "Cluster",
+    fill = "Cluster"
+  )
+
+cluster_scatter
+
+cluster_timeline <- cluster_assignments |>
+  filter(yday <= 365) |>
+  ggplot(aes(x = yday, y = year, fill = .cluster_label)) +
+  geom_tile() +
+  scale_fill_manual(values = cluster_pal) +
+  scale_x_continuous(expand = expansion(mult = 0)) +
+  scale_y_reverse(expand = expansion(mult = 0)) +
+  guides(fill = "none")
+
+cluster_tree <- hc_fit |>
+  plot_cut_dendrogram(num_clusters = 4, method = "ward.D2") +
+  scale_size_continuous(range = c(3, 7)) +
+  scale_color_manual(values = cluster_pal) +
+  guides(color = "none")
+
+cluster_plots <- (cluster_scatter +
+  cluster_tree) /
+  cluster_timeline +
+  plot_layout(guides = "collect")
+
+cluster_plots
+```
+
+```{r}
+cluster_assignments |>
+  select(yday, .cluster_label) |>
+  count(yday, .cluster_label) |>
+  mutate(pct_of_yday = n / sum(n), .by = yday) |>
+  mutate(pct_total = sum(pct_of_yday), .by = yday) |>
+  ggplot(aes(yday, pct_of_yday, fill = .cluster_label)) +
+  geom_area() +
+  scale_fill_manual(values = cluster_pal) +
+  scale_x_continuous(expand = expansion(mult = 0)) +
+  scale_y_continuous(expand = expansion(mult = 0)) +
+  coord_cartesian(ylim = c(0, 1)) +
+  labs(
+    title = "Distribution of clusters across year",
+    x = "Day of year",
+    y = "% of day of year",
+    fill = "Cluster"
+  )
+```
+
+```{r}
+cluster_summary <- cluster_assignments |>
+  filter(year <= 2025) |>
+  summarize(
+    days = n(),
+    .by = c(.cluster, year)
+  ) |>
+  left_join(cluster_labels)
+
+cluster_summary |>
+  ggplot(aes(x = year, y = days, fill = .cluster_label)) +
+  geom_area() +
+  scale_fill_manual(values = cluster_pal) +
+  scale_x_continuous(expand = expansion(mult = 0)) +
+  scale_y_continuous(expand = expansion(mult = 0)) +
+  labs(x = "Year", y = "Days", fill = "Cluster")
+
+cluster_summary |>
+  pivot_longer(cols = -c(.cluster, .cluster_label, year)) |>
+  ggplot(aes(
+    x = year,
+    y = value,
+    color = .cluster_label,
+    fill = .cluster_label
+  )) +
+  geom_smooth(alpha = .3) +
+  geom_point(alpha = .5) +
+  facet_wrap(vars(name), scales = "free_y", ncol = 1) +
+  scale_color_manual(values = cluster_pal) +
+  scale_fill_manual(values = cluster_pal)
+```
+
+```{r}
+cluster_assignments |>
+  ggplot(aes(pc1, pc2)) +
+  geom_point(aes(color = .cluster_label), alpha = .05) +
+  geom_label(
+    data = cluster_centroids,
+    aes(label = .cluster_label, fill = .cluster_label)
+  ) +
+  scale_color_manual(values = cluster_pal) +
+  scale_fill_manual(values = cluster_pal) +
+  labs(
+    x = pc_label("pc1") |> str_wrap(50),
+    subtitle = pc_label("pc2") |> str_wrap(50)
+  )
+
+cluster_assignments |>
+  ggplot(aes(pc1, pc3)) +
+  geom_point(aes(color = .cluster_label), alpha = .05) +
+  geom_label(
+    data = cluster_centroids,
+    aes(label = .cluster_label, fill = .cluster_label)
+  ) +
+  scale_color_manual(values = cluster_pal) +
+  scale_fill_manual(values = cluster_pal) +
+  labs(x = pc_label("pc1"), y = pc_label("pc3"))
+
+cluster_assignments |>
+  ggplot(aes(pc1, pc4)) +
+  geom_point(aes(color = .cluster_label), alpha = .05) +
+  geom_label(
+    data = cluster_centroids,
+    aes(label = .cluster_label, fill = .cluster_label)
+  ) +
+  scale_color_manual(values = cluster_pal) +
+  scale_fill_manual(values = cluster_pal) +
+  labs(x = pc_label("pc1"), y = pc_label("pc4"))
+```
+
+```{r}
+test_df <- tibble(
+  x = 1:20,
+  y = sample(x = c("a", "b"), size = 20, replace = TRUE)
+)
+
+find_mode <- function(x) {
+  u <- unique(x)
+  tab <- tabulate(match(x, u))
+  u[which.max(tab)] # which.max always returns a single index
+}
+
+test_df |>
+  count(y) |>
+  filter(n == max(n)) |>
+  pull(y)
+
+test_df |>
+  summarize(x = find_mode(y))
+
+find_mode(test_df$y)
+
+cluster_assignments |>
+  filter(between(row_number(), 80, 110)) |>
+  pull(.cluster_label) |>
+  find_mode()
+
+
+smoothed_timeline <- cluster_assignments |>
+  select(year, yday, .cluster_label) |>
+  mutate(
+    smoothed_cluster = slide_chr(
+      .x = .cluster_label,
+      .f = find_mode,
+      .before = 14,
+      .after = 14,
+      .complete = TRUE
+    )
+  ) |>
+  drop_na(smoothed_cluster) |>
+  mutate(smoothed_cluster = factor(smoothed_cluster, levels = seasons))
+
+levels(smoothed_timeline$smoothed_cluster)
+
+smoothed_timeline |>
+  ggplot(aes(x = yday, y = year, fill = smoothed_cluster)) +
+  geom_tile() +
+  scale_fill_manual(values = cluster_pal) +
+  scale_x_continuous(expand = expansion(mult = 0)) +
+  scale_y_reverse(expand = expansion(mult = 0)) +
+  labs(x = "Day of year", y = "Year", fill = "Smoothed cluster")
+```
