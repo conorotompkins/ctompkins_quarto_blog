@@ -39,7 +39,7 @@ theme_set(theme_bw())
 ```
 
 ```{r read_data}
-weather_files <-list.files("/Users/conorotompkins/Documents/github_repos/ctompkins_quarto_blog/posts/pittsburgh_weather_clustering/post_data/era5",
+weather_files <-list.files("/Users/conor_tompkins/git_projects/ctompkins_quarto_blog/posts/pittsburgh_weather_clustering/post_data/era5",
   full.names = TRUE,
   pattern = ".parquet"
 )
@@ -299,6 +299,23 @@ cluster_assignments <- bind_cols(
   predict(hc_fit, weather_data_pca)
 ) |>
   rename(.cluster = .pred_cluster)
+```
+
+```{r}
+pc_labels <- list(
+  pc1 = "PC1: Warm, sunny & dry (+) vs. cloudy & wet soil (-)",
+  pc2 = "PC2: Humid & rainy (+) vs. sunny/high pressure (-)",
+  pc3 = "PC3: Humid/high pressure (+) vs. windy (-)",
+  pc4 = "PC4: Wet soil & rainy (+) vs. snowy (-)"
+)
+
+pc_labels_df <- enframe(pc_labels, name = "pc", value = "pc_label") |>
+  mutate(pc_label = map_chr(pc_label, 1)) |>
+  mutate(pc_label = str_wrap(pc_label, 40))
+
+pc_label <- function(x) {
+  pluck(pc_labels, x)
+}
 ```
 
 ```{r}
