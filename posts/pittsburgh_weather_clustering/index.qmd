@@ -6,14 +6,21 @@ format:
     code-summary: "Show the code"
 execute:
   warning: false
+  output: false
+  message: false
 lightbox: true
 fig-width: 7
-fig-height: 7
+fig-height: 4
+fig-dpi: 300
 draft: true
 author: Conor Tompkins
 tags: [Pittsburgh, Weather, R]
 categories: [Pittsburgh, Weather, R]
 ---
+
+In this follow-up on my [previous blog post](https://ctompkins.netlify.app/posts/pittsburgh_weather_pca/) I will use PCA and clustering to try to detect "seasons" of weather in Pittsburgh. I use the principle components instead of the raw data, since PCA does a good job of extracting the signal from the many weather measurements I get from OpenMeteo.
+
+Setup:
 
 ```{r}
 library(tidyverse)
@@ -26,6 +33,7 @@ library(patchwork)
 library(ggforce)
 library(slider)
 library(broom)
+library(hrbrthemes)
 # ggraph
 library(ggraph)
 library(tidygraph)
@@ -38,8 +46,11 @@ options(scipen = 999, digits = 4)
 theme_set(theme_bw())
 ```
 
+Here, I read in the data using code from the first post.
+
 ```{r read_data}
-weather_files <-list.files("/Users/conor_tompkins/git_projects/ctompkins_quarto_blog/posts/pittsburgh_weather_clustering/post_data/era5",
+weather_files <- list.files(
+  "/Users/conor_tompkins/git_projects/ctompkins_quarto_blog/posts/pittsburgh_weather_clustering/post_data/era5",
   full.names = TRUE,
   pattern = ".parquet"
 )
@@ -56,10 +67,12 @@ weather_data <- open_dataset(weather_files) |>
   ) |>
   mutate(location = "Pittsburgh, PA", .before = 1) |>
   select(location, date, decade, year, month, yday, mday, everything()) |>
-filter(date < "2026-09-25")
+  filter(date < "2026-09-25")
 
 glimpse(weather_data)
 ```
+
+I use the PCA steps from the first post to create the components.
 
 ```{r}
 pca_inputs <- weather_data |>
@@ -86,10 +99,6 @@ pca_inputs <- weather_data |>
   ) |>
   select(where(is.numeric))
 
-glimpse(pca_inputs)
-```
-
-```{r}
 pca_fit <- prcomp(pca_inputs, scale = TRUE)
 
 weather_data_pca <- pca_fit |>
@@ -98,11 +107,51 @@ weather_data_pca <- pca_fit |>
   select(date:mday, pc1:pc4)
 ```
 
-### Clustering
+## Clustering
 
-In this section, I use the principal components to group the days into clusters. First, I sample the data and cluster it with a variety of methods. I then visually compare the dendrograms to find which method created the most reasonable-looking clusters.
+In this section, I use the principal components to group the days into clusters. First, I identify a reasonable number of clusters based on diminishing returns of cluster compactness. Then I sample the data and cluster it with a variety of methods. I then visually compare the dendrograms to find which method created the most reasonable-looking clusters.
 
-```{r}
+```{r kclust}
+#| output: true
+#| fig-height: 3
+nclust_global <- 10
+
+weather_data_pca_only <- weather_data_pca |>
+  select(starts_with("pc"))
+
+kclusts <- tibble(k = 1:nclust_global) |>
+  mutate(
+    kclust = purrr::map(k, ~ kmeans(weather_data_pca_only, .x)),
+    tidied = purrr::map(kclust, tidy),
+    glanced = purrr::map(kclust, glance),
+    augmented = purrr::map(kclust, augment, weather_data_pca)
+  )
+
+clusters <- kclusts |>
+  unnest(cols = c(tidied))
+
+assignments <- kclusts |>
+  unnest(cols = c(augmented))
+
+clusterings <- kclusts |>
+  unnest(cols = c(glanced))
+
+ggplot(clusterings, aes(k, tot.withinss)) +
+  geom_line() +
+  geom_point() +
+  scale_x_continuous(breaks = c(1:nclust_global)) +
+  labs(
+    title = "4 clusters",
+    subtitle = "Determination of number of clusters",
+    x = "Number of clusters",
+    y = "Total within sum of squared error"
+  )
+```
+
+The total within sum of squared error stops decreasing around `kclust == 3`. I will use 4, since that is not much worse than 3, and maps to our traditional number of seasons.
+
+```{r compare-algos}
+#| cache: true
 # test multiple clustering algorithms
 
 methods <- c(
@@ -134,7 +183,7 @@ fit_cluster <- function(x) {
       data = weather_data_pca |>
         select(year, month, pc1:pc4) |>
         group_by(year, month) |>
-        slice_sample(prop = .3) |> #hclust is slow with large data, so sample
+        slice_sample(prop = .6) |> #hclust is slow with large data, so sample
         ungroup() |>
         select(-c(year, month))
     )
@@ -146,7 +195,10 @@ fitted_clusters <- cluster_specs |>
 names(fitted_clusters)
 ```
 
-```{r}
+```{r compare_methods_plot}
+#| output: true
+#| cache: true
+
 method_tbl <- tibble(method = methods, cluster_fit = fitted_clusters)
 
 get_dendrogram <- function(x) {
@@ -172,21 +224,25 @@ method_tbl <- method_tbl |>
     plot = pmap(list(dendrogram, method), plot_dendrogram)
   )
 
-method_tbl
-
 compare_methods_plot <- method_tbl |>
   pull(plot) |>
   compact() |>
   wrap_plots(ncol = 3)
 
 compare_methods_plot
+```
 
+ward.D2 seems to make the best separation between clusters, so I will use that.
+
+```{r show-ward}
+#| output: true
+#| fig-height: 4
 method_tbl |>
   filter(method == "ward.D2") |>
   pull(plot)
 ```
 
-```{r}
+```{r dendrogram-fns}
 # Prune a dendrogram to the height at which it splits into `num_clusters`
 # branches, returning a tbl_graph with one leaf per cluster (labeled with
 # its cluster id and member count).
@@ -292,7 +348,7 @@ str(hc_fit)
 #   )
 ```
 
-```{r}
+```{r cluster_assignments}
 #| cache: true
 cluster_assignments <- bind_cols(
   weather_data_pca,
@@ -301,7 +357,7 @@ cluster_assignments <- bind_cols(
   rename(.cluster = .pred_cluster)
 ```
 
-```{r}
+```{r pc_labels}
 pc_labels <- list(
   pc1 = "PC1: Warm, sunny & dry (+) vs. cloudy & wet soil (-)",
   pc2 = "PC2: Humid & rainy (+) vs. sunny/high pressure (-)",
@@ -319,8 +375,9 @@ pc_label <- function(x) {
 ```
 
 ```{r}
-cluster_assignments |>
-  count(.cluster)
+#| eval: false
+#cluster_assignments |>
+#  count(.cluster)
 
 cluster_assignments |>
   filter(yday <= 365) |>
@@ -349,7 +406,11 @@ cluster_assignments |>
   )
 ```
 
-```{r}
+Here I relate each cluster to a "season". The biggest takeaway is that the clusters do not follow the sequential order of seasons that we typically think of. Instead, they separate days by "warm vs. cold" and "dry vs. wet". This is a consequence of the PCA algorithm, which found those to be the dominant patterns in the data.
+
+```{r cluster-seasons}
+#| output: true
+#| fig-height: 7
 seasons <- c(
   "Winter (dry)",
   "Cool and wet",
@@ -364,7 +425,7 @@ cluster_pal <- c(
   "red"
 )
 
-show_col(cluster_pal)
+# show_col(cluster_pal)
 
 cluster_labels <- tibble(
   .cluster = c(str_c("Cluster", 1:4, sep = "_") |> factor()),
@@ -376,7 +437,7 @@ cluster_labels <- tibble(
 
 cluster_assignments <- left_join(cluster_assignments, cluster_labels)
 
-levels(cluster_assignments$.cluster_label)
+#levels(cluster_assignments$.cluster_label)
 
 cluster_centroids <- extract_centroids(hc_fit) |>
   left_join(cluster_labels)
@@ -403,8 +464,6 @@ cluster_scatter <- cluster_assignments |>
     fill = "Cluster"
   )
 
-cluster_scatter
-
 cluster_timeline <- cluster_assignments |>
   filter(yday <= 365) |>
   ggplot(aes(x = yday, y = year, fill = .cluster_label)) +
@@ -412,7 +471,8 @@ cluster_timeline <- cluster_assignments |>
   scale_fill_manual(values = cluster_pal) +
   scale_x_continuous(expand = expansion(mult = 0)) +
   scale_y_reverse(expand = expansion(mult = 0)) +
-  guides(fill = "none")
+  guides(fill = "none") +
+  labs(x = "Day", y = "Year", fill = "Cluster")
 
 cluster_tree <- hc_fit |>
   plot_cut_dendrogram(num_clusters = 4, method = "ward.D2") +
@@ -428,7 +488,66 @@ cluster_plots <- (cluster_scatter +
 cluster_plots
 ```
 
-```{r}
+This graph shows a smoothed cluster "calendar", using the 28-day rolling modal cluster.
+
+```{r cluster-smoothed}
+#| output: true
+test_df <- tibble(
+  x = 1:20,
+  y = sample(x = c("a", "b"), size = 20, replace = TRUE)
+)
+
+find_mode <- function(x) {
+  u <- unique(x)
+  tab <- tabulate(match(x, u))
+  u[which.max(tab)] # which.max always returns a single index
+}
+
+#test_df |>
+#  count(y) |>
+#  filter(n == max(n)) |>
+#  pull(y)
+
+#test_df |>
+#  summarize(x = find_mode(y))
+
+#find_mode(test_df$y)
+
+#cluster_assignments |>
+#  filter(between(row_number(), 80, 110)) |>
+#  pull(.cluster_label) |>
+#  find_mode()
+
+smoothed_timeline <- cluster_assignments |>
+  select(year, yday, .cluster_label) |>
+  mutate(
+    smoothed_cluster = slide_chr(
+      .x = .cluster_label,
+      .f = find_mode,
+      .before = 14,
+      .after = 14,
+      .complete = TRUE
+    )
+  ) |>
+  drop_na(smoothed_cluster) |>
+  mutate(smoothed_cluster = factor(smoothed_cluster, levels = seasons))
+
+#levels(smoothed_timeline$smoothed_cluster)
+
+smoothed_timeline |>
+  ggplot(aes(x = yday, y = year, fill = smoothed_cluster)) +
+  geom_tile() +
+  scale_fill_manual(values = cluster_pal) +
+  scale_x_continuous(expand = expansion(mult = 0)) +
+  scale_y_reverse(expand = expansion(mult = 0)) +
+  labs(x = "Day of year", y = "Year", fill = "Cluster")
+
+```
+
+This shows the distribution of clusters across the year. `Winter (dry)` is the dominant cluster in the typical winter months. `Cool and wet` occurs throughout the year. `Spring/Fall` occurs on both sides of `Summer`.
+
+```{r cluster-dist}
+#| output: true
 cluster_assignments |>
   select(yday, .cluster_label) |>
   count(yday, .cluster_label) |>
@@ -438,7 +557,7 @@ cluster_assignments |>
   geom_area() +
   scale_fill_manual(values = cluster_pal) +
   scale_x_continuous(expand = expansion(mult = 0)) +
-  scale_y_continuous(expand = expansion(mult = 0)) +
+  scale_y_percent(expand = expansion(mult = 0)) +
   coord_cartesian(ylim = c(0, 1)) +
   labs(
     title = "Distribution of clusters across year",
@@ -448,39 +567,50 @@ cluster_assignments |>
   )
 ```
 
-```{r}
+These plots show that `Summer` has been "taking market share" from the other seasons over the past century.
+
+```{r cluster-line-plot}
+#| output: true
 cluster_summary <- cluster_assignments |>
   filter(year <= 2025) |>
   summarize(
     days = n(),
     .by = c(.cluster, year)
   ) |>
+  mutate(pct_of_year = days / sum(days), .by = year) |>
   left_join(cluster_labels)
 
 cluster_summary |>
-  ggplot(aes(x = year, y = days, fill = .cluster_label)) +
+  ggplot(aes(x = year, y = pct_of_year, fill = .cluster_label)) +
   geom_area() +
   scale_fill_manual(values = cluster_pal) +
   scale_x_continuous(expand = expansion(mult = 0)) +
-  scale_y_continuous(expand = expansion(mult = 0)) +
-  labs(x = "Year", y = "Days", fill = "Cluster")
+  scale_y_percent(expand = expansion(mult = 0)) +
+  labs(x = "Year", y = "% of year", fill = "Cluster")
 
 cluster_summary |>
-  pivot_longer(cols = -c(.cluster, .cluster_label, year)) |>
+  select(year, .cluster, .cluster_label, pct_of_year) |>
   ggplot(aes(
     x = year,
-    y = value,
+    y = pct_of_year,
     color = .cluster_label,
     fill = .cluster_label
   )) +
   geom_smooth(alpha = .3) +
   geom_point(alpha = .5) +
-  facet_wrap(vars(name), scales = "free_y", ncol = 1) +
+  #facet_wrap(vars(name), scales = "free_y", ncol = 1) +
+  scale_y_percent() +
   scale_color_manual(values = cluster_pal) +
-  scale_fill_manual(values = cluster_pal)
+  scale_fill_manual(values = cluster_pal) +
+  labs(x = "Year", y = "% of year", fill = "Cluster", color = "Cluster") +
+  theme(
+    panel.background = element_rect(fill = "grey"),
+    panel.grid.minor = element_blank()
+  )
 ```
 
-```{r}
+```{r cluster-pca}
+#| eval: false
 cluster_assignments |>
   ggplot(aes(pc1, pc2)) +
   geom_point(aes(color = .cluster_label), alpha = .05) +
@@ -516,57 +646,4 @@ cluster_assignments |>
   scale_color_manual(values = cluster_pal) +
   scale_fill_manual(values = cluster_pal) +
   labs(x = pc_label("pc1"), y = pc_label("pc4"))
-```
-
-```{r}
-test_df <- tibble(
-  x = 1:20,
-  y = sample(x = c("a", "b"), size = 20, replace = TRUE)
-)
-
-find_mode <- function(x) {
-  u <- unique(x)
-  tab <- tabulate(match(x, u))
-  u[which.max(tab)] # which.max always returns a single index
-}
-
-test_df |>
-  count(y) |>
-  filter(n == max(n)) |>
-  pull(y)
-
-test_df |>
-  summarize(x = find_mode(y))
-
-find_mode(test_df$y)
-
-cluster_assignments |>
-  filter(between(row_number(), 80, 110)) |>
-  pull(.cluster_label) |>
-  find_mode()
-
-
-smoothed_timeline <- cluster_assignments |>
-  select(year, yday, .cluster_label) |>
-  mutate(
-    smoothed_cluster = slide_chr(
-      .x = .cluster_label,
-      .f = find_mode,
-      .before = 14,
-      .after = 14,
-      .complete = TRUE
-    )
-  ) |>
-  drop_na(smoothed_cluster) |>
-  mutate(smoothed_cluster = factor(smoothed_cluster, levels = seasons))
-
-levels(smoothed_timeline$smoothed_cluster)
-
-smoothed_timeline |>
-  ggplot(aes(x = yday, y = year, fill = smoothed_cluster)) +
-  geom_tile() +
-  scale_fill_manual(values = cluster_pal) +
-  scale_x_continuous(expand = expansion(mult = 0)) +
-  scale_y_reverse(expand = expansion(mult = 0)) +
-  labs(x = "Day of year", y = "Year", fill = "Smoothed cluster")
 ```
