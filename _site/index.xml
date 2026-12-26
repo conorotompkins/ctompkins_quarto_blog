@@ -2493,6 +2493,1306 @@ font-style: inherit;">element_blank</span>()</span>
   <media:content url="https://ctompkins.netlify.app/posts/pittsburgh_weather_clustering/featured.png" medium="image" type="image/png" height="82" width="144"/>
 </item>
 <item>
+  <title>When hard clusters make gradual change look abrupt</title>
+  <dc:creator>Conor Tompkins</dc:creator>
+  <link>https://ctompkins.netlify.app/posts/pittsburgh_weather_hard_clustering/</link>
+  <description><![CDATA[ 
+
+
+
+
+
+<p>In my <a href="https://ctompkins.netlify.app/posts/pittsburgh_weather_clustering/">previous post</a>, I used principal component analysis (PCA) and hierarchical clustering to group Pittsburgh weather into recurring regimes. That raised another question: if I define those regimes using only historical data, how do more recent days fit into them?</p>
+<p>At first, the answer looked alarming. Some clusters made up very different shares of the calendar in the earliest and latest decades, especially during summer. But the underlying principal component (PC) scores moved gradually. This post explains why those two results can both be true: <strong>hard clustering turns continuous measurements into discrete labels, so a small shift near a decision boundary can flip many labels at once.</strong></p>
+<p>This is a post about interpreting clustering results, not an estimate of climate change. The code reuses the Open-Meteo data from the earlier posts.</p>
+<section id="fit-a-historical-reference" class="level2">
+<h2 class="anchored" data-anchor-id="fit-a-historical-reference">Fit a historical reference</h2>
+<p>I use 1990 as the cutoff between historical and recent data. Both PCA and clustering are fit only on data from 1941 through 1989. This is important: fitting to the full dataset would let recent observations change the coordinate system and the cluster definitions. Here, recent days are projected into a fixed historical reference frame.</p>
+<div class="cell">
+<details class="code-fold">
+<summary>Show the code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb1" style="background: #f1f3f5;"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb1-1">weather_data <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">open_dataset</span>(</span>
+<span id="cb1-2">  <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"../pittsburgh_weather_clustering/post_data/era5"</span></span>
+<span id="cb1-3">) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb1-4">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">collect</span>() <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb1-5">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">mutate</span>(</span>
+<span id="cb1-6">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">year =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">year</span>(date),</span>
+<span id="cb1-7">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">yday =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">yday</span>(date),</span>
+<span id="cb1-8">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">month =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">month</span>(date, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">label =</span> <span class="cn" style="color: #8f5902;
+background-color: null;
+font-style: inherit;">TRUE</span>, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">abbr =</span> <span class="cn" style="color: #8f5902;
+background-color: null;
+font-style: inherit;">TRUE</span>)</span>
+<span id="cb1-9">  ) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb1-10">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">filter</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">between</span>(date, <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">as.Date</span>(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"1941-01-01"</span>), <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">as.Date</span>(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"2026-09-24"</span>)))</span>
+<span id="cb1-11"></span>
+<span id="cb1-12">pca_inputs <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> weather_data <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb1-13">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">select</span>(</span>
+<span id="cb1-14">    daily_temperature_2m_mean,</span>
+<span id="cb1-15">    daily_dew_point_2m_mean,</span>
+<span id="cb1-16">    daily_relative_humidity_2m_mean,</span>
+<span id="cb1-17">    daily_sunshine_duration,</span>
+<span id="cb1-18">    daily_rain_sum,</span>
+<span id="cb1-19">    daily_snowfall_sum,</span>
+<span id="cb1-20">    daily_precipitation_hours,</span>
+<span id="cb1-21">    daily_wind_speed_10m_mean,</span>
+<span id="cb1-22">    daily_wind_gusts_10m_max,</span>
+<span id="cb1-23">    daily_shortwave_radiation_sum,</span>
+<span id="cb1-24">    daily_et0_fao_evapotranspiration,</span>
+<span id="cb1-25">    daily_cloud_cover_mean,</span>
+<span id="cb1-26">    daily_pressure_msl_mean,</span>
+<span id="cb1-27">    daily_vapour_pressure_deficit_max,</span>
+<span id="cb1-28">    daily_soil_moisture_0_to_7cm_mean,</span>
+<span id="cb1-29">    daily_soil_moisture_28_to_100cm_mean,</span>
+<span id="cb1-30">    daily_soil_temperature_0_to_7cm_mean,</span>
+<span id="cb1-31">    daily_soil_temperature_28_to_100cm_mean</span>
+<span id="cb1-32">  )</span>
+<span id="cb1-33"></span>
+<span id="cb1-34"><span class="co" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;"># PCA cannot rescale inputs that are constant in the historical period.</span></span>
+<span id="cb1-35">varying_inputs <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> pca_inputs[weather_data<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">$</span>year <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">&lt;</span> year_cutoff, ] <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb1-36">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">map_lgl</span>(<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">~</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">n_distinct</span>(.x, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">na.rm =</span> <span class="cn" style="color: #8f5902;
+background-color: null;
+font-style: inherit;">TRUE</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">&gt;</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>)</span>
+<span id="cb1-37"></span>
+<span id="cb1-38">pca_inputs <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> pca_inputs <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb1-39">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">select</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">names</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">which</span>(varying_inputs)))</span>
+<span id="cb1-40"></span>
+<span id="cb1-41">pca_fit <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">prcomp</span>(</span>
+<span id="cb1-42">  pca_inputs[weather_data<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">$</span>year <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">&lt;</span> year_cutoff, ],</span>
+<span id="cb1-43">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">scale. =</span> <span class="cn" style="color: #8f5902;
+background-color: null;
+font-style: inherit;">TRUE</span></span>
+<span id="cb1-44">)</span>
+<span id="cb1-45"></span>
+<span id="cb1-46">pc_scores <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">predict</span>(pca_fit, pca_inputs)[, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">4</span>] <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb1-47">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">as_tibble</span>() <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb1-48">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">rename_with</span>(tolower)</span>
+<span id="cb1-49"></span>
+<span id="cb1-50">weather_pca <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">bind_cols</span>(</span>
+<span id="cb1-51">  weather_data <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">select</span>(date, year, yday, month),</span>
+<span id="cb1-52">  pc_scores</span>
+<span id="cb1-53">) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb1-54">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">mutate</span>(</span>
+<span id="cb1-55">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">period =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">if_else</span>(year <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">&lt;</span> year_cutoff, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Historical"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Recent"</span>),</span>
+<span id="cb1-56">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">decade =</span> (year <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">%/%</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">10</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">*</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">10</span></span>
+<span id="cb1-57">  )</span></code></pre></div></div>
+</details>
+</div>
+<p>I keep the Ward.D2 linkage method from the previous post, but use six clusters to split the broad summer group into wetter and drier regimes. As before, hierarchical clustering is fit on a 60% sample within each historical year and month to keep the distance matrix manageable. Every day is then assigned to one cluster.</p>
+<div class="cell">
+<details class="code-fold">
+<summary>Show the code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb2" style="background: #f1f3f5;"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb2-1">historical_training <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> weather_pca <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb2-2">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">filter</span>(year <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">&lt;</span> year_cutoff) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb2-3">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">group_by</span>(year, month) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb2-4">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">slice_sample</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">prop =</span> .<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">6</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb2-5">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">ungroup</span>() <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb2-6">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">select</span>(pc1<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:</span>pc4)</span>
+<span id="cb2-7"></span>
+<span id="cb2-8">hc_fit <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">hier_clust</span>(</span>
+<span id="cb2-9">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">num_clusters =</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">6</span>,</span>
+<span id="cb2-10">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">linkage_method =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"ward.D2"</span></span>
+<span id="cb2-11">) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb2-12">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">fit</span>(<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">~</span> pc1 <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span> pc2 <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span> pc3 <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span> pc4, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">data =</span> historical_training)</span>
+<span id="cb2-13"></span>
+<span id="cb2-14">weather_clusters <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">bind_cols</span>(</span>
+<span id="cb2-15">  weather_pca,</span>
+<span id="cb2-16">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">predict</span>(hc_fit, weather_pca)</span>
+<span id="cb2-17">) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb2-18">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">rename</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">.cluster =</span> .pred_cluster)</span>
+<span id="cb2-19"></span>
+<span id="cb2-20">cluster_labels <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">tribble</span>(</span>
+<span id="cb2-21">  <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">~</span>.cluster   , <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">~</span>.cluster_label       ,</span>
+<span id="cb2-22">  <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Cluster_1"</span> , <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Cool and wet"</span>        ,</span>
+<span id="cb2-23">  <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Cluster_2"</span> , <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Cold and dry"</span>        ,</span>
+<span id="cb2-24">  <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Cluster_3"</span> , <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Mild and dry"</span>        ,</span>
+<span id="cb2-25">  <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Cluster_4"</span> , <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Cool, wet and windy"</span> ,</span>
+<span id="cb2-26">  <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Cluster_5"</span> , <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Summer (wet)"</span>        ,</span>
+<span id="cb2-27">  <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Cluster_6"</span> , <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Summer (dry)"</span></span>
+<span id="cb2-28">) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb2-29">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">mutate</span>(</span>
+<span id="cb2-30">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">.cluster =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">factor</span>(.cluster, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">levels =</span> .cluster),</span>
+<span id="cb2-31">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">.cluster_label =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">factor</span>(.cluster_label, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">levels =</span> .cluster_label)</span>
+<span id="cb2-32">  )</span>
+<span id="cb2-33"></span>
+<span id="cb2-34">weather_clusters <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> weather_clusters <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb2-35">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">left_join</span>(cluster_labels, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">by =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">".cluster"</span>)</span></code></pre></div></div>
+</details>
+</div>
+<p>The exact number of clusters is not the point of this post. Six clusters make the summer boundary easier to see, but the same labeling behavior can occur with four clusters, k-means, or another linkage method.</p>
+</section>
+<section id="the-continuous-scores-change-gradually" class="level2">
+<h2 class="anchored" data-anchor-id="the-continuous-scores-change-gradually">The continuous scores change gradually</h2>
+<p>First, I compare the average PC scores in the historical and recent periods. To put the components on a common scale, I divide each change in the mean by that component’s historical standard deviation.</p>
+<div class="cell">
+<details class="code-fold">
+<summary>Show the code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb3" style="background: #f1f3f5;"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb3-1">pc_shifts <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> weather_clusters <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb3-2">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">summarise</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">across</span>(pc1<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:</span>pc4, mean), <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">.by =</span> period) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb3-3">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">pivot_longer</span>(<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span>period, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">names_to =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"PC"</span>, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">values_to =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"mean"</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb3-4">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">pivot_wider</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">names_from =</span> period, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">values_from =</span> mean) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb3-5">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">left_join</span>(</span>
+<span id="cb3-6">    weather_clusters <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb3-7">      <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">filter</span>(year <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">&lt;</span> year_cutoff) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb3-8">      <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">summarise</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">across</span>(pc1<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:</span>pc4, sd)) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb3-9">      <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">pivot_longer</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">everything</span>(), <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">names_to =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"PC"</span>, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">values_to =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"historical_sd"</span>),</span>
+<span id="cb3-10">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">by =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"PC"</span></span>
+<span id="cb3-11">  ) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb3-12">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">transmute</span>(</span>
+<span id="cb3-13">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">PC =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">str_to_upper</span>(PC),</span>
+<span id="cb3-14">    <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">`</span><span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">Historical mean</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">`</span> <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">=</span> Historical,</span>
+<span id="cb3-15">    <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">`</span><span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">Recent mean</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">`</span> <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">=</span> Recent,</span>
+<span id="cb3-16">    <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">`</span><span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">Change in historical SDs</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">`</span> <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">=</span> (Recent <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span> Historical) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">/</span> historical_sd</span>
+<span id="cb3-17">  )</span>
+<span id="cb3-18"></span>
+<span id="cb3-19">pc_shifts <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb3-20">  knitr<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">::</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">kable</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">digits =</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">3</span>)</span></code></pre></div></div>
+</details>
+<div class="cell-output-display">
+<table class="caption-top table table-sm table-striped small">
+<thead>
+<tr class="header">
+<th style="text-align: left;">PC</th>
+<th style="text-align: right;">Historical mean</th>
+<th style="text-align: right;">Recent mean</th>
+<th style="text-align: right;">Change in historical SDs</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">PC1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0.260</td>
+<td style="text-align: right;">0.106</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">PC2</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">-0.015</td>
+<td style="text-align: right;">-0.008</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">PC3</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">-0.117</td>
+<td style="text-align: right;">-0.090</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">PC4</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0.060</td>
+<td style="text-align: right;">0.062</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<p>In this fit, none of the period means moves by more than 0.11 historical standard deviations. The annual series also show drift and variability rather than a discontinuity at 1990. The vertical line marks the modeling cutoff, not a weather intervention.</p>
+<div class="cell">
+<details class="code-fold">
+<summary>Show the code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb4" style="background: #f1f3f5;"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb4-1">weather_clusters <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb4-2">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">filter</span>(year <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">&lt;=</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2025</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb4-3">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">summarise</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">across</span>(pc1<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:</span>pc4, mean), <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">.by =</span> year) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb4-4">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">pivot_longer</span>(<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span>year, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">names_to =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"PC"</span>, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">values_to =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"value"</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb4-5">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">mutate</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">PC =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">str_to_upper</span>(PC)) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb4-6">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">ggplot</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">aes</span>(year, value)) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb4-7">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">geom_hline</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">yintercept =</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">color =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"grey80"</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb4-8">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">geom_line</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">alpha =</span> .<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">5</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb4-9">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">geom_smooth</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">se =</span> <span class="cn" style="color: #8f5902;
+background-color: null;
+font-style: inherit;">FALSE</span>, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">linewidth =</span> .<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">8</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb4-10">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">geom_vline</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">xintercept =</span> year_cutoff, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">linetype =</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb4-11">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">facet_wrap</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">vars</span>(PC), <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">ncol =</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">scales =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"free_y"</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb4-12">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">labs</span>(</span>
+<span id="cb4-13">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">title =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"The underlying PC scores do not jump at the cutoff"</span>,</span>
+<span id="cb4-14">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">x =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Year"</span>,</span>
+<span id="cb4-15">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">y =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Annual mean PC score"</span></span>
+<span id="cb4-16">  )</span></code></pre></div></div>
+</details>
+<div class="cell-output-display">
+<div id="fig-pc-trends" class="quarto-float quarto-figure quarto-figure-center anchored">
+<figure class="quarto-float quarto-float-fig figure">
+<div aria-describedby="fig-pc-trends-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<a href="index_files/figure-html/fig-pc-trends-1.png" class="lightbox" data-gallery="quarto-lightbox-gallery-1" title="Figure&nbsp;1: Annual mean PC scores. PCA was fit only on pre-1990 observations, and recent observations were projected into that fixed coordinate system."><img src="https://ctompkins.netlify.app/posts/pittsburgh_weather_hard_clustering/index_files/figure-html/fig-pc-trends-1.png" class="img-fluid figure-img" width="2100"></a>
+</div>
+<figcaption class="quarto-float-caption-bottom quarto-float-caption quarto-float-fig" id="fig-pc-trends-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Figure&nbsp;1: Annual mean PC scores. PCA was fit only on pre-1990 observations, and recent observations were projected into that fixed coordinate system.
+</figcaption>
+</figure>
+</div>
+</div>
+</div>
+</section>
+<section id="hard-labels-can-tell-a-different-story" class="level2">
+<h2 class="anchored" data-anchor-id="hard-labels-can-tell-a-different-story">Hard labels can tell a different story</h2>
+<p>Now I discretize the same scores into cluster labels. The calendar view suggests why the result initially looked dramatic: the label assigned to a day is an all-or-nothing outcome, even when that day lies close to another cluster.</p>
+<div class="cell">
+<details class="code-fold">
+<summary>Show the code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb5" style="background: #f1f3f5;"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb5-1">weather_clusters <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb5-2">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">filter</span>(yday <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">&lt;=</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">365</span>, year <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">&lt;=</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2025</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb5-3">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">ggplot</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">aes</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">x =</span> yday, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">y =</span> year, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">fill =</span> .cluster_label)) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb5-4">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">geom_tile</span>() <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb5-5">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">geom_hline</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">yintercept =</span> year_cutoff <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span> .<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">5</span>, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">linewidth =</span> .<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">4</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb5-6">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">scale_x_continuous</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">expand =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">expansion</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">mult =</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>)) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb5-7">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">scale_y_reverse</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">expand =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">expansion</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">mult =</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>)) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb5-8">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">labs</span>(</span>
+<span id="cb5-9">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">title =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Hard cluster assignments before and after the historical cutoff"</span>,</span>
+<span id="cb5-10">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">x =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Day of year"</span>,</span>
+<span id="cb5-11">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">y =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Year"</span>,</span>
+<span id="cb5-12">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">fill =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Cluster"</span></span>
+<span id="cb5-13">  ) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb5-14">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">theme</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">legend.position =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"bottom"</span>)</span></code></pre></div></div>
+</details>
+<div class="cell-output-display">
+<div id="fig-cluster-calendar" class="quarto-float quarto-figure quarto-figure-center anchored">
+<figure class="quarto-float quarto-float-fig figure">
+<div aria-describedby="fig-cluster-calendar-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<a href="index_files/figure-html/fig-cluster-calendar-1.png" class="lightbox" data-gallery="quarto-lightbox-gallery-2" title="Figure&nbsp;2: Each tile is one day. The horizontal line separates the data used to fit the model from the data projected onto it."><img src="https://ctompkins.netlify.app/posts/pittsburgh_weather_hard_clustering/index_files/figure-html/fig-cluster-calendar-1.png" class="img-fluid figure-img" width="2100"></a>
+</div>
+<figcaption class="quarto-float-caption-bottom quarto-float-caption quarto-float-fig" id="fig-cluster-calendar-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Figure&nbsp;2: Each tile is one day. The horizontal line separates the data used to fit the model from the data projected onto it.
+</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<p>The two summer clusters provide a clearer example. In the 1940s, <code>Summer (wet)</code> accounts for about 56% of June–August days and <code>Summer (dry)</code> about 38%. In the 2020s through 2025, those shares are about 38% and 60%. Those are substantial changes in label share.</p>
+<div class="cell">
+<details class="code-fold">
+<summary>Show the code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb6" style="background: #f1f3f5;"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb6-1">weather_clusters <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb6-2">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">filter</span>(month <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">%in%</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">c</span>(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Jun"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Jul"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Aug"</span>), year <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">&lt;=</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2025</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb6-3">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">count</span>(decade, .cluster_label) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb6-4">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">mutate</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">share =</span> n <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">/</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">sum</span>(n), <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">.by =</span> decade) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb6-5">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">filter</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">str_detect</span>(.cluster_label, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Summer"</span>)) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb6-6">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">ggplot</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">aes</span>(decade, share, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">color =</span> .cluster_label, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">group =</span> .cluster_label)) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb6-7">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">geom_line</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">linewidth =</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb6-8">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">geom_point</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">size =</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb6-9">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">scale_y_percent</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">limits =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">c</span>(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>, .<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">7</span>)) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb6-10">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">labs</span>(</span>
+<span id="cb6-11">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">title =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Summer cluster shares can move much more than the PC means"</span>,</span>
+<span id="cb6-12">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">x =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Decade"</span>,</span>
+<span id="cb6-13">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">y =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Share of summer days"</span>,</span>
+<span id="cb6-14">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">color =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Cluster"</span></span>
+<span id="cb6-15">  )</span></code></pre></div></div>
+</details>
+<div class="cell-output-display">
+<div id="fig-summer-shares" class="quarto-float quarto-figure quarto-figure-center anchored">
+<figure class="quarto-float quarto-float-fig figure">
+<div aria-describedby="fig-summer-shares-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<a href="index_files/figure-html/fig-summer-shares-1.png" class="lightbox" data-gallery="quarto-lightbox-gallery-3" title="Figure&nbsp;3: Shares of June–August days assigned to the two summer clusters. The 2020s include 2020–2025."><img src="https://ctompkins.netlify.app/posts/pittsburgh_weather_hard_clustering/index_files/figure-html/fig-summer-shares-1.png" class="img-fluid figure-img" width="2100"></a>
+</div>
+<figcaption class="quarto-float-caption-bottom quarto-float-caption quarto-float-fig" id="fig-summer-shares-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Figure&nbsp;3: Shares of June–August days assigned to the two summer clusters. The 2020s include 2020–2025.
+</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<p>But a change in label share is not necessarily a change of the same size in the underlying weather. The two summer clusters have similar PC1 values and are separated mainly by PC2. Days close to their boundary can switch labels after a comparatively small movement in PC space.</p>
+<div class="cell">
+<details class="code-fold">
+<summary>Show the code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb7" style="background: #f1f3f5;"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb7-1">weather_clusters <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb7-2">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">filter</span>(</span>
+<span id="cb7-3">    month <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">%in%</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">c</span>(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Jun"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Jul"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Aug"</span>),</span>
+<span id="cb7-4">    <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">str_detect</span>(.cluster_label, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Summer"</span>)</span>
+<span id="cb7-5">  ) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb7-6">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">ggplot</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">aes</span>(pc1, pc2, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">color =</span> .cluster_label)) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb7-7">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">geom_point</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">alpha =</span> .<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">size =</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb7-8">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">facet_wrap</span>(<span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">vars</span>(period)) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb7-9">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">guides</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">color =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">guide_legend</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">override.aes =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">list</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">alpha =</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">size =</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>))) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb7-10">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">labs</span>(</span>
+<span id="cb7-11">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">title =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Many summer days sit near a hard-label boundary"</span>,</span>
+<span id="cb7-12">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">x =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"PC1"</span>,</span>
+<span id="cb7-13">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">y =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"PC2"</span>,</span>
+<span id="cb7-14">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">color =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Cluster"</span></span>
+<span id="cb7-15">  )</span></code></pre></div></div>
+</details>
+<div class="cell-output-display">
+<div id="fig-summer-boundary" class="quarto-float quarto-figure quarto-figure-center anchored">
+<figure class="quarto-float quarto-float-fig figure">
+<div aria-describedby="fig-summer-boundary-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<a href="index_files/figure-html/fig-summer-boundary-1.png" class="lightbox" data-gallery="quarto-lightbox-gallery-4" title="Figure&nbsp;4: Each point is a June–August day. Clusters are defined by all four PCs; PC1 and PC2 are shown here to expose the main separation between the two summer regimes."><img src="https://ctompkins.netlify.app/posts/pittsburgh_weather_hard_clustering/index_files/figure-html/fig-summer-boundary-1.png" class="img-fluid figure-img" width="2100"></a>
+</div>
+<figcaption class="quarto-float-caption-bottom quarto-float-caption quarto-float-fig" id="fig-summer-boundary-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Figure&nbsp;4: Each point is a June–August day. Clusters are defined by all four PCs; PC1 and PC2 are shown here to expose the main separation between the two summer regimes.
+</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<p>Two days on opposite sides of a boundary can be nearly identical, yet receive completely different labels. If a dense part of the point cloud drifts across that boundary, cluster shares can change quickly even though each individual day moved only a little. The boundary is a model construct, not a discontinuity in the raw weather measurements.</p>
+</section>
+<section id="ward.d2-does-not-predict-by-nearest-centroid" class="level2">
+<h2 class="anchored" data-anchor-id="ward.d2-does-not-predict-by-nearest-centroid">Ward.D2 does not predict by nearest centroid</h2>
+<p>There is a second, more technical reason to be careful with out-of-sample assignments. With Ward.D2, <code>tidyclust</code> does not assign a new day to the cluster with the closest centroid. It uses Ward’s merge criterion: the change in within-cluster sum of squares that would result from adding the point to a cluster. Cluster size affects that rule, so a borderline observation need not go to the geometrically closest centroid.</p>
+<p>I can compare the Ward predictions with a naive nearest-centroid classifier using the four PC dimensions.</p>
+<div class="cell">
+<details class="code-fold">
+<summary>Show the code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb8" style="background: #f1f3f5;"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb8-1">cluster_centroids <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">extract_centroids</span>(hc_fit) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb8-2">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">select</span>(.cluster, pc1<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:</span>pc4)</span>
+<span id="cb8-3"></span>
+<span id="cb8-4">centroid_distances <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> philentropy<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">::</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">dist_many_many</span>(</span>
+<span id="cb8-5">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">as.matrix</span>(weather_clusters <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">select</span>(pc1<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:</span>pc4)),</span>
+<span id="cb8-6">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">as.matrix</span>(cluster_centroids <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">select</span>(<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span>.cluster)),</span>
+<span id="cb8-7">  <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">method =</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"euclidean"</span></span>
+<span id="cb8-8">)</span>
+<span id="cb8-9"></span>
+<span id="cb8-10">nearest_centroid <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> cluster_centroids<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">$</span>.cluster[</span>
+<span id="cb8-11">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">apply</span>(centroid_distances, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>, which.min)</span>
+<span id="cb8-12">]</span>
+<span id="cb8-13"></span>
+<span id="cb8-14">centroid_comparison <span class="ot" style="color: #003B4F;
+background-color: null;
+font-style: inherit;">&lt;-</span> weather_clusters <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb8-15">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">select</span>(year, period, .cluster) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb8-16">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">mutate</span>(</span>
+<span id="cb8-17">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">nearest_centroid =</span> nearest_centroid,</span>
+<span id="cb8-18">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">rules_agree =</span> .cluster <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">==</span> nearest_centroid</span>
+<span id="cb8-19">  )</span>
+<span id="cb8-20"></span>
+<span id="cb8-21">centroid_comparison <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb8-22">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">summarise</span>(</span>
+<span id="cb8-23">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">days =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">n</span>(),</span>
+<span id="cb8-24">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">agreement =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">mean</span>(rules_agree),</span>
+<span id="cb8-25">    <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">.by =</span> period</span>
+<span id="cb8-26">  ) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb8-27">  <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">mutate</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">agreement =</span> scales<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">::</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">percent</span>(agreement, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">accuracy =</span> .<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>)) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">|&gt;</span></span>
+<span id="cb8-28">  knitr<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">::</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">kable</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">col.names =</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">c</span>(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Period"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Days"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Agreement"</span>))</span></code></pre></div></div>
+</details>
+<div class="cell-output-display">
+<table class="caption-top table table-sm table-striped small">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Period</th>
+<th style="text-align: right;">Days</th>
+<th style="text-align: left;">Agreement</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">Historical</td>
+<td style="text-align: right;">17946</td>
+<td style="text-align: left;">83.5%</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Recent</td>
+<td style="text-align: right;">13447</td>
+<td style="text-align: left;">83.3%</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<p>The two rules agree on about 83% of days overall; annual agreement ranges from about 78% to 88%. That is not a bug in Ward.D2 or in nearest-centroid classification. They are different assignment rules, and their disagreements are concentrated around cluster boundaries. It does mean that nearest-centroid intuition is not a reliable way to explain every Ward prediction.</p>
+</section>
+<section id="hard-labels-are-descriptions-not-measures-of-change" class="level2">
+<h2 class="anchored" data-anchor-id="hard-labels-are-descriptions-not-measures-of-change">Hard labels are descriptions, not measures of change</h2>
+<p>Neither the continuous drift nor the changing label shares are evidence of a software problem. More importantly, this behavior is not specific to Ward.D2. K-means and other linkage methods also produce hard labels, so they can also turn gradual movement across a dense boundary into an abrupt-looking change in cluster composition. Choosing a different linkage method does not remove the discretization step that creates this effect.</p>
+<p>Hard labels remain useful for describing recurring regimes at a point in time. They are just not sufficient on their own for characterizing how a system changes over time. Before reading a sudden change in cluster share as a real discontinuity, I should:</p>
+<ul>
+<li>Check the underlying continuous variables or PC scores.</li>
+<li>Look at how many observations sit near a decision boundary.</li>
+<li>Compare changes in label share with changes within each cluster, not just between labels.</li>
+</ul>
+<p>A natural follow-up is to track a continuous quantity alongside the labels, such as distance to the decision boundary or soft/fuzzy cluster membership. That would make it easier to distinguish gradual drift from a genuine change in regime. For this analysis, the main lesson is simpler: the hard-clustering plots did not reveal an abrupt switch in Pittsburgh’s weather in 1990. They revealed how a discrete model can magnify gradual change near its own boundaries.</p>
+
+
+</section>
+
+ ]]></description>
+  <category>Pittsburgh</category>
+  <category>Weather</category>
+  <category>R</category>
+  <guid>https://ctompkins.netlify.app/posts/pittsburgh_weather_hard_clustering/</guid>
+  <pubDate>Sat, 26 Dec 2026 05:00:00 GMT</pubDate>
+  <media:content url="https://ctompkins.netlify.app/posts/pittsburgh_weather_hard_clustering/featured.png" medium="image" type="image/png" height="82" width="144"/>
+</item>
+<item>
   <title>Analyzing US labor force participation rates with {feasts}</title>
   <dc:creator>Conor Tompkins</dc:creator>
   <link>https://ctompkins.netlify.app/posts/us-labor-participation/</link>
@@ -41124,401 +42424,6 @@ font-style: inherit;">theme_void</span>()</span></code></pre></div></div>
   <guid>https://ctompkins.netlify.app/posts/ac_driving_commuter_routes/</guid>
   <pubDate>Sun, 25 Oct 2020 04:00:00 GMT</pubDate>
   <media:content url="https://ctompkins.netlify.app/posts/ac_driving_commuter_routes/featured.png" medium="image" type="image/png" height="144" width="144"/>
-</item>
-<item>
-  <title>Graphing volatile home values in U.S. metro areas</title>
-  <dc:creator>Conor Tompkins</dc:creator>
-  <link>https://ctompkins.netlify.app/posts/volatile-zillow-house-value/</link>
-  <description><![CDATA[ 
-
-
-
-
-
-<p>Zillow publishes a variety of cool data that I haven’t explored much yet. The first dataset that caught my eye was the Zillow Home Value Index (ZHVI). Zillow describes it as the “smoothed, seasonally adjusted measure of the typical home value and market changes across a given region and housing type”. In this post I will make a quick <code>gganimate</code> plot of the ZHVI of various metro areas in the U.S.</p>
-<p><strong>The code for this post was re-ran in 2024. The data was filtered to match the date of the original post.</strong></p>
-<p>The first thing I noticed about the data is that it is <em>aggressively</em> wide. There is a column for each year-month in the dataset. 293 columns is a lot to work with.</p>
-<div class="cell">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb1" style="background: #f1f3f5;"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb1-1"><span class="co" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">#download housing data from https://www.zillow.com/research/data/</span></span>
-<span id="cb1-2">zillow_house_value <span class="ot" style="color: #003B4F;
-background-color: null;
-font-style: inherit;">&lt;-</span> <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">read_csv</span>(<span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">"post_data/Metro_zhvi_uc_sfrcondo_tier_0.33_0.67_sm_sa_month.csv"</span>)</span>
-<span id="cb1-3"></span>
-<span id="cb1-4"><span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">dim</span>(zillow_house_value)</span></code></pre></div></div>
-<div class="cell-output cell-output-stdout">
-<pre><code>[1] 895 293</code></pre>
-</div>
-</div>
-<p>To make the data more tidy, I use a regex to identify the columns that have a date in the name and pivot those longer. Now each row represents the ZHVI for a given region area on a given year-month.</p>
-<div class="cell">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb3" style="background: #f1f3f5;"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb3-1">zillow_house_value <span class="ot" style="color: #003B4F;
-background-color: null;
-font-style: inherit;">&lt;-</span> zillow_house_value <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb3-2">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">pivot_longer</span>(<span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">cols =</span> <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">matches</span>(<span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">"</span><span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">\\</span><span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">d{4}-</span><span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">\\</span><span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">d{2}-</span><span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">\\</span><span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">d{2}"</span>),</span>
-<span id="cb3-3">               <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">names_to =</span> <span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">"date"</span>, <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">values_to =</span> <span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">"zhvi"</span>) <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb3-4">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">clean_names</span>() <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb3-5">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">mutate</span>(<span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">date =</span> <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">ymd</span>(date),</span>
-<span id="cb3-6">         <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">region_name =</span> <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">str_squish</span>(region_name))</span>
-<span id="cb3-7"></span>
-<span id="cb3-8"><span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">glimpse</span>(zillow_house_value)</span></code></pre></div></div>
-<div class="cell-output cell-output-stdout">
-<pre><code>Rows: 257,760
-Columns: 7
-$ region_id   &lt;dbl&gt; 102001, 102001, 102001, 102001, 102001, 102001, 102001, 10…
-$ size_rank   &lt;dbl&gt; 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0…
-$ region_name &lt;chr&gt; "United States", "United States", "United States", "United…
-$ region_type &lt;chr&gt; "country", "country", "country", "country", "country", "co…
-$ state_name  &lt;chr&gt; NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA…
-$ date        &lt;date&gt; 2000-01-31, 2000-02-29, 2000-03-31, 2000-04-30, 2000-05-3…
-$ zhvi        &lt;dbl&gt; 118707, 118916, 119175, 119730, 120370, 121055, 121781, 12…</code></pre>
-</div>
-</div>
-<p>Once the data is tidy, it is easy to plot with <code>ggplot2</code>. In this graph, each line represents one metro area.</p>
-<div class="cell">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb5" style="background: #f1f3f5;"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb5-1">zillow_house_value <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb5-2">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">ggplot</span>(<span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">aes</span>(date, zhvi, <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">group =</span> region_name)) <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">+</span></span>
-<span id="cb5-3">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">geom_line</span>(<span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">alpha =</span> .<span class="dv" style="color: #AD0000;
-background-color: null;
-font-style: inherit;">1</span>, <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">size =</span> .<span class="dv" style="color: #AD0000;
-background-color: null;
-font-style: inherit;">5</span>)</span></code></pre></div></div>
-<div class="cell-output-display">
-<div>
-<figure class="figure">
-<p><img src="https://ctompkins.netlify.app/posts/volatile-zillow-house-value/index_files/figure-html/unnamed-chunk-4-1.png" class="img-fluid figure-img" width="672"></p>
-</figure>
-</div>
-</div>
-</div>
-<p>What struck me is that while most metro areas in the dataset start with ZHVI &lt; $300,000, many increase to 3x that, with many wild swings along the way due to housing bubbles, economic crashes, and housing scarcity. I will rank the metro areas by volatility (standard deviation of ZHVI) and use <code>ggplot2</code> and <code>gganimate</code> to highlight the most volatile metro areas.</p>
-<div class="cell">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb6" style="background: #f1f3f5;"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb6-1"><span class="co" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">#find most volatile regions</span></span>
-<span id="cb6-2">df_top_regions <span class="ot" style="color: #003B4F;
-background-color: null;
-font-style: inherit;">&lt;-</span> zillow_house_value <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb6-3">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">group_by</span>(region_name) <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb6-4">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">summarize</span>(<span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">sd =</span> <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">sd</span>(zhvi)) <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb6-5">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">ungroup</span>() <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb6-6">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">arrange</span>(<span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">desc</span>(sd)) <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb6-7">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">slice</span>(<span class="dv" style="color: #AD0000;
-background-color: null;
-font-style: inherit;">1</span><span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">:</span><span class="dv" style="color: #AD0000;
-background-color: null;
-font-style: inherit;">25</span>) <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb6-8">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">mutate</span>(<span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">region_name_rank =</span> <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">str_c</span>(<span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">"#"</span>, <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">row_number</span>(), <span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">" "</span>, region_name, <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">sep =</span> <span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">""</span>))</span>
-<span id="cb6-9">  </span>
-<span id="cb6-10">region_name_highlight_fct <span class="ot" style="color: #003B4F;
-background-color: null;
-font-style: inherit;">&lt;-</span> df_top_regions <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb6-11">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">pull</span>(region_name)</span>
-<span id="cb6-12"></span>
-<span id="cb6-13">region_name_rank_fct <span class="ot" style="color: #003B4F;
-background-color: null;
-font-style: inherit;">&lt;-</span> df_top_regions <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb6-14">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">pull</span>(region_name_rank)</span></code></pre></div></div>
-</div>
-<div class="cell">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb7" style="background: #f1f3f5;"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb7-1"><span class="co" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">#create highlight df</span></span>
-<span id="cb7-2">df_highlights <span class="ot" style="color: #003B4F;
-background-color: null;
-font-style: inherit;">&lt;-</span> zillow_house_value <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb7-3">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">inner_join</span>(df_top_regions) <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb7-4">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">mutate</span>(<span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">region_name_highlight =</span> region_name,</span>
-<span id="cb7-5">         <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">region_name_highlight =</span> <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">factor</span>(region_name_highlight, <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">levels =</span> region_name_highlight_fct),</span>
-<span id="cb7-6">         <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">region_name_rank =</span> <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">factor</span>(region_name_rank, <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">levels =</span> region_name_rank_fct))</span>
-<span id="cb7-7"></span>
-<span id="cb7-8">housing_animation <span class="ot" style="color: #003B4F;
-background-color: null;
-font-style: inherit;">&lt;-</span> zillow_house_value <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">%&gt;%</span> </span>
-<span id="cb7-9">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">ggplot</span>() <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">+</span></span>
-<span id="cb7-10">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">geom_line</span>(<span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">aes</span>(date, zhvi, <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">group =</span> region_name), <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">alpha =</span> .<span class="dv" style="color: #AD0000;
-background-color: null;
-font-style: inherit;">1</span>, <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">size =</span> .<span class="dv" style="color: #AD0000;
-background-color: null;
-font-style: inherit;">5</span>) <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">+</span></span>
-<span id="cb7-11">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">geom_line</span>(<span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">data =</span> df_highlights,</span>
-<span id="cb7-12">            <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">aes</span>(date, zhvi),</span>
-<span id="cb7-13">            <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">color =</span> <span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">"red"</span>, <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">size =</span> <span class="fl" style="color: #AD0000;
-background-color: null;
-font-style: inherit;">1.5</span>) <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">+</span></span>
-<span id="cb7-14">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">scale_y_continuous</span>(<span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">labels =</span> scales<span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">::</span><span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">dollar_format</span>()) <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">+</span></span>
-<span id="cb7-15">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">transition_manual</span>(region_name_rank) <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">+</span></span>
-<span id="cb7-16">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">labs</span>(<span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">title =</span> <span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">"Top 25 most volatile housing markets 1996-2020"</span>,</span>
-<span id="cb7-17">       <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">subtitle =</span> <span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">"Region: {current_frame}"</span>,</span>
-<span id="cb7-18">       <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">x =</span> <span class="cn" style="color: #8f5902;
-background-color: null;
-font-style: inherit;">NULL</span>,</span>
-<span id="cb7-19">       <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">y =</span> <span class="st" style="color: #20794D;
-background-color: null;
-font-style: inherit;">"Zillow Housing Value Index"</span>) <span class="sc" style="color: #5E5E5E;
-background-color: null;
-font-style: inherit;">+</span></span>
-<span id="cb7-20">  <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">theme</span>(<span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">plot.subtitle =</span> <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">element_text</span>(<span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">size =</span> <span class="dv" style="color: #AD0000;
-background-color: null;
-font-style: inherit;">15</span>),</span>
-<span id="cb7-21">        <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">axis.title.y =</span> <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">element_text</span>(<span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">size =</span> <span class="dv" style="color: #AD0000;
-background-color: null;
-font-style: inherit;">15</span>))</span>
-<span id="cb7-22"></span>
-<span id="cb7-23">housing_animation <span class="ot" style="color: #003B4F;
-background-color: null;
-font-style: inherit;">&lt;-</span> <span class="fu" style="color: #4758AB;
-background-color: null;
-font-style: inherit;">animate</span>(housing_animation, <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">duration =</span> <span class="dv" style="color: #AD0000;
-background-color: null;
-font-style: inherit;">10</span>, <span class="at" style="color: #657422;
-background-color: null;
-font-style: inherit;">fps =</span> <span class="dv" style="color: #AD0000;
-background-color: null;
-font-style: inherit;">40</span>)</span>
-<span id="cb7-24"></span>
-<span id="cb7-25">housing_animation</span></code></pre></div></div>
-<div class="cell-output-display">
-<div>
-<figure class="figure">
-<p><img src="https://ctompkins.netlify.app/posts/volatile-zillow-house-value/index_files/figure-html/unnamed-chunk-6-1.gif" class="img-fluid figure-img"></p>
-</figure>
-</div>
-</div>
-</div>
-<p><img src="https://ctompkins.netlify.app/posts/volatile-zillow-house-value/images/housing_animation-01.gif" class="img-fluid"></p>
-
-
-
- ]]></description>
-  <category>Housing</category>
-  <category>Zillow</category>
-  <guid>https://ctompkins.netlify.app/posts/volatile-zillow-house-value/</guid>
-  <pubDate>Wed, 21 Oct 2020 04:00:00 GMT</pubDate>
-  <media:content url="https://ctompkins.netlify.app/posts/volatile-zillow-house-value/featured.png" medium="image" type="image/png" height="72" width="144"/>
 </item>
 </channel>
 </rss>

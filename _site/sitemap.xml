@@ -162,7 +162,7 @@
   </url>
   <url>
     <loc>https://ctompkins.netlify.app/posts/pittsburgh_weather_clustering/index.html</loc>
-    <lastmod>2026-12-26T17:31:04.373Z</lastmod>
+    <lastmod>2026-12-26T17:43:30.403Z</lastmod>
   </url>
   <url>
     <loc>https://ctompkins.netlify.app/posts/roughly-calculating-allegheny-county-transit-efficiency/index.html</loc>
@@ -231,5 +231,9 @@
   <url>
     <loc>https://ctompkins.netlify.app/index.html</loc>
     <lastmod>2026-12-22T23:18:26.772Z</lastmod>
+  </url>
+  <url>
+    <loc>https://ctompkins.netlify.app/posts/pittsburgh_weather_hard_clustering/index.html</loc>
+    <lastmod>2026-12-26T18:06:18.653Z</lastmod>
   </url>
 </urlset>

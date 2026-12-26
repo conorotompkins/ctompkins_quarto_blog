@@ -1,0 +1,319 @@
+---
+title: "When hard clusters make gradual change look abrupt"
+format:
+  html:
+    code-fold: true
+    code-summary: "Show the code"
+execute:
+  warning: false
+  message: false
+lightbox: true
+fig-width: 7
+fig-height: 4
+fig-dpi: 300
+image: featured.png
+draft: false
+author: Conor Tompkins
+tags: [Pittsburgh, Weather, R]
+categories: [Pittsburgh, Weather, R]
+date: 2026-12-26
+freeze: true
+---
+
+In my [previous post](https://ctompkins.netlify.app/posts/pittsburgh_weather_clustering/), I used principal component analysis (PCA) and hierarchical clustering to group Pittsburgh weather into recurring regimes. That raised another question: if I define those regimes using only historical data, how do more recent days fit into them?
+
+At first, the answer looked alarming. Some clusters made up very different shares of the calendar in the earliest and latest decades, especially during summer. But the underlying principal component (PC) scores moved gradually. This post explains why those two results can both be true: **hard clustering turns continuous measurements into discrete labels, so a small shift near a decision boundary can flip many labels at once.**
+
+This is a post about interpreting clustering results, not an estimate of climate change. The code reuses the Open-Meteo data from the earlier posts.
+
+## Fit a historical reference
+
+I use 1990 as the cutoff between historical and recent data. Both PCA and clustering are fit only on data from 1941 through 1989. This is important: fitting to the full dataset would let recent observations change the coordinate system and the cluster definitions. Here, recent days are projected into a fixed historical reference frame.
+
+```{r setup}
+#| include: false
+library(tidyverse)
+library(arrow)
+library(tidyclust)
+library(hrbrthemes)
+
+set.seed(1234)
+
+options(scipen = 999, digits = 4)
+
+theme_set(theme_bw())
+
+year_cutoff <- 1990
+```
+
+```{r read-data}
+weather_data <- open_dataset(
+  "../pittsburgh_weather_clustering/post_data/era5"
+) |>
+  collect() |>
+  mutate(
+    year = year(date),
+    yday = yday(date),
+    month = month(date, label = TRUE, abbr = TRUE)
+  ) |>
+  filter(between(date, as.Date("1941-01-01"), as.Date("2026-09-24")))
+
+pca_inputs <- weather_data |>
+  select(
+    daily_temperature_2m_mean,
+    daily_dew_point_2m_mean,
+    daily_relative_humidity_2m_mean,
+    daily_sunshine_duration,
+    daily_rain_sum,
+    daily_snowfall_sum,
+    daily_precipitation_hours,
+    daily_wind_speed_10m_mean,
+    daily_wind_gusts_10m_max,
+    daily_shortwave_radiation_sum,
+    daily_et0_fao_evapotranspiration,
+    daily_cloud_cover_mean,
+    daily_pressure_msl_mean,
+    daily_vapour_pressure_deficit_max,
+    daily_soil_moisture_0_to_7cm_mean,
+    daily_soil_moisture_28_to_100cm_mean,
+    daily_soil_temperature_0_to_7cm_mean,
+    daily_soil_temperature_28_to_100cm_mean
+  )
+
+# PCA cannot rescale inputs that are constant in the historical period.
+varying_inputs <- pca_inputs[weather_data$year < year_cutoff, ] |>
+  map_lgl(~ n_distinct(.x, na.rm = TRUE) > 1)
+
+pca_inputs <- pca_inputs |>
+  select(names(which(varying_inputs)))
+
+pca_fit <- prcomp(
+  pca_inputs[weather_data$year < year_cutoff, ],
+  scale. = TRUE
+)
+
+pc_scores <- predict(pca_fit, pca_inputs)[, 1:4] |>
+  as_tibble() |>
+  rename_with(tolower)
+
+weather_pca <- bind_cols(
+  weather_data |> select(date, year, yday, month),
+  pc_scores
+) |>
+  mutate(
+    period = if_else(year < year_cutoff, "Historical", "Recent"),
+    decade = (year %/% 10) * 10
+  )
+```
+
+I keep the Ward.D2 linkage method from the previous post, but use six clusters to split the broad summer group into wetter and drier regimes. As before, hierarchical clustering is fit on a 60% sample within each historical year and month to keep the distance matrix manageable. Every day is then assigned to one cluster.
+
+```{r fit-clusters}
+#| cache: true
+historical_training <- weather_pca |>
+  filter(year < year_cutoff) |>
+  group_by(year, month) |>
+  slice_sample(prop = .6) |>
+  ungroup() |>
+  select(pc1:pc4)
+
+hc_fit <- hier_clust(
+  num_clusters = 6,
+  linkage_method = "ward.D2"
+) |>
+  fit(~ pc1 + pc2 + pc3 + pc4, data = historical_training)
+
+weather_clusters <- bind_cols(
+  weather_pca,
+  predict(hc_fit, weather_pca)
+) |>
+  rename(.cluster = .pred_cluster)
+
+cluster_labels <- tribble(
+  ~.cluster   , ~.cluster_label       ,
+  "Cluster_1" , "Cool and wet"        ,
+  "Cluster_2" , "Cold and dry"        ,
+  "Cluster_3" , "Mild and dry"        ,
+  "Cluster_4" , "Cool, wet and windy" ,
+  "Cluster_5" , "Summer (wet)"        ,
+  "Cluster_6" , "Summer (dry)"
+) |>
+  mutate(
+    .cluster = factor(.cluster, levels = .cluster),
+    .cluster_label = factor(.cluster_label, levels = .cluster_label)
+  )
+
+weather_clusters <- weather_clusters |>
+  left_join(cluster_labels, by = ".cluster")
+```
+
+The exact number of clusters is not the point of this post. Six clusters make the summer boundary easier to see, but the same labeling behavior can occur with four clusters, k-means, or another linkage method.
+
+## The continuous scores change gradually
+
+First, I compare the average PC scores in the historical and recent periods. To put the components on a common scale, I divide each change in the mean by that component's historical standard deviation.
+
+```{r pc-shifts}
+pc_shifts <- weather_clusters |>
+  summarise(across(pc1:pc4, mean), .by = period) |>
+  pivot_longer(-period, names_to = "PC", values_to = "mean") |>
+  pivot_wider(names_from = period, values_from = mean) |>
+  left_join(
+    weather_clusters |>
+      filter(year < year_cutoff) |>
+      summarise(across(pc1:pc4, sd)) |>
+      pivot_longer(everything(), names_to = "PC", values_to = "historical_sd"),
+    by = "PC"
+  ) |>
+  transmute(
+    PC = str_to_upper(PC),
+    `Historical mean` = Historical,
+    `Recent mean` = Recent,
+    `Change in historical SDs` = (Recent - Historical) / historical_sd
+  )
+
+pc_shifts |>
+  knitr::kable(digits = 3)
+```
+
+In this fit, none of the period means moves by more than 0.11 historical standard deviations. The annual series also show drift and variability rather than a discontinuity at 1990. The vertical line marks the modeling cutoff, not a weather intervention.
+
+```{r fig-pc-trends}
+#| fig-height: 7
+#| fig-cap: "Annual mean PC scores. PCA was fit only on pre-1990 observations, and recent observations were projected into that fixed coordinate system."
+weather_clusters |>
+  filter(year <= 2025) |>
+  summarise(across(pc1:pc4, mean), .by = year) |>
+  pivot_longer(-year, names_to = "PC", values_to = "value") |>
+  mutate(PC = str_to_upper(PC)) |>
+  ggplot(aes(year, value)) +
+  geom_hline(yintercept = 0, color = "grey80") +
+  geom_line(alpha = .5) +
+  geom_smooth(se = FALSE, linewidth = .8) +
+  geom_vline(xintercept = year_cutoff, linetype = 2) +
+  facet_wrap(vars(PC), ncol = 1, scales = "free_y") +
+  labs(
+    title = "The underlying PC scores do not jump at the cutoff",
+    x = "Year",
+    y = "Annual mean PC score"
+  )
+```
+
+## Hard labels can tell a different story
+
+Now I discretize the same scores into cluster labels. The calendar view suggests why the result initially looked dramatic: the label assigned to a day is an all-or-nothing outcome, even when that day lies close to another cluster.
+
+```{r fig-cluster-calendar}
+#| fig-height: 7
+#| fig-cap: "Each tile is one day. The horizontal line separates the data used to fit the model from the data projected onto it."
+weather_clusters |>
+  filter(yday <= 365, year <= 2025) |>
+  ggplot(aes(x = yday, y = year, fill = .cluster_label)) +
+  geom_tile() +
+  geom_hline(yintercept = year_cutoff - .5, linewidth = .4) +
+  scale_x_continuous(expand = expansion(mult = 0)) +
+  scale_y_reverse(expand = expansion(mult = 0)) +
+  labs(
+    title = "Hard cluster assignments before and after the historical cutoff",
+    x = "Day of year",
+    y = "Year",
+    fill = "Cluster"
+  ) +
+  theme(legend.position = "bottom")
+```
+
+The two summer clusters provide a clearer example. In the 1940s, `Summer (wet)` accounts for about 56% of June–August days and `Summer (dry)` about 38%. In the 2020s through 2025, those shares are about 38% and 60%. Those are substantial changes in label share.
+
+```{r fig-summer-shares}
+#| fig-cap: "Shares of June–August days assigned to the two summer clusters. The 2020s include 2020–2025."
+weather_clusters |>
+  filter(month %in% c("Jun", "Jul", "Aug"), year <= 2025) |>
+  count(decade, .cluster_label) |>
+  mutate(share = n / sum(n), .by = decade) |>
+  filter(str_detect(.cluster_label, "Summer")) |>
+  ggplot(aes(decade, share, color = .cluster_label, group = .cluster_label)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  scale_y_percent(limits = c(0, .7)) +
+  labs(
+    title = "Summer cluster shares can move much more than the PC means",
+    x = "Decade",
+    y = "Share of summer days",
+    color = "Cluster"
+  )
+```
+
+But a change in label share is not necessarily a change of the same size in the underlying weather. The two summer clusters have similar PC1 values and are separated mainly by PC2. Days close to their boundary can switch labels after a comparatively small movement in PC space.
+
+```{r fig-summer-boundary}
+#| fig-height: 5
+#| fig-cap: "Each point is a June–August day. Clusters are defined by all four PCs; PC1 and PC2 are shown here to expose the main separation between the two summer regimes."
+weather_clusters |>
+  filter(
+    month %in% c("Jun", "Jul", "Aug"),
+    str_detect(.cluster_label, "Summer")
+  ) |>
+  ggplot(aes(pc1, pc2, color = .cluster_label)) +
+  geom_point(alpha = .2, size = 1) +
+  facet_wrap(vars(period)) +
+  guides(color = guide_legend(override.aes = list(alpha = 1, size = 2))) +
+  labs(
+    title = "Many summer days sit near a hard-label boundary",
+    x = "PC1",
+    y = "PC2",
+    color = "Cluster"
+  )
+```
+
+Two days on opposite sides of a boundary can be nearly identical, yet receive completely different labels. If a dense part of the point cloud drifts across that boundary, cluster shares can change quickly even though each individual day moved only a little. The boundary is a model construct, not a discontinuity in the raw weather measurements.
+
+## Ward.D2 does not predict by nearest centroid
+
+There is a second, more technical reason to be careful with out-of-sample assignments. With Ward.D2, `tidyclust` does not assign a new day to the cluster with the closest centroid. It uses Ward's merge criterion: the change in within-cluster sum of squares that would result from adding the point to a cluster. Cluster size affects that rule, so a borderline observation need not go to the geometrically closest centroid.
+
+I can compare the Ward predictions with a naive nearest-centroid classifier using the four PC dimensions.
+
+```{r ward-comparison}
+cluster_centroids <- extract_centroids(hc_fit) |>
+  select(.cluster, pc1:pc4)
+
+centroid_distances <- philentropy::dist_many_many(
+  as.matrix(weather_clusters |> select(pc1:pc4)),
+  as.matrix(cluster_centroids |> select(-.cluster)),
+  method = "euclidean"
+)
+
+nearest_centroid <- cluster_centroids$.cluster[
+  apply(centroid_distances, 1, which.min)
+]
+
+centroid_comparison <- weather_clusters |>
+  select(year, period, .cluster) |>
+  mutate(
+    nearest_centroid = nearest_centroid,
+    rules_agree = .cluster == nearest_centroid
+  )
+
+centroid_comparison |>
+  summarise(
+    days = n(),
+    agreement = mean(rules_agree),
+    .by = period
+  ) |>
+  mutate(agreement = scales::percent(agreement, accuracy = .1)) |>
+  knitr::kable(col.names = c("Period", "Days", "Agreement"))
+```
+
+The two rules agree on about 83% of days overall; annual agreement ranges from about 78% to 88%. That is not a bug in Ward.D2 or in nearest-centroid classification. They are different assignment rules, and their disagreements are concentrated around cluster boundaries. It does mean that nearest-centroid intuition is not a reliable way to explain every Ward prediction.
+
+## Hard labels are descriptions, not measures of change
+
+Neither the continuous drift nor the changing label shares are evidence of a software problem. More importantly, this behavior is not specific to Ward.D2. K-means and other linkage methods also produce hard labels, so they can also turn gradual movement across a dense boundary into an abrupt-looking change in cluster composition. Choosing a different linkage method does not remove the discretization step that creates this effect.
+
+Hard labels remain useful for describing recurring regimes at a point in time. They are just not sufficient on their own for characterizing how a system changes over time. Before reading a sudden change in cluster share as a real discontinuity, I should:
+
+- Check the underlying continuous variables or PC scores.
+- Look at how many observations sit near a decision boundary.
+- Compare changes in label share with changes within each cluster, not just between labels.
+
+A natural follow-up is to track a continuous quantity alongside the labels, such as distance to the decision boundary or soft/fuzzy cluster membership. That would make it easier to distinguish gradual drift from a genuine change in regime. For this analysis, the main lesson is simpler: the hard-clustering plots did not reveal an abrupt switch in Pittsburgh's weather in 1990. They revealed how a discrete model can magnify gradual change near its own boundaries.

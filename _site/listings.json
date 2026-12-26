@@ -3,6 +3,7 @@
     "listing": "/index.html",
     "items": [
       "/posts/pittsburgh_weather_clustering/index.html",
+      "/posts/pittsburgh_weather_hard_clustering/index.html",
       "/posts/us-labor-participation/index.html",
       "/posts/pittsburgh_weather_pca/index.html",
       "/posts/us_gas_price_forecast/index.html",
