@@ -2,9 +2,9 @@
   {
     "listing": "/index.html",
     "items": [
+      "/posts/us-labor-participation/index.html",
       "/posts/pittsburgh_weather_pca/index.html",
       "/posts/us_gas_price_forecast/index.html",
-      "/posts/us-labor-participation/index.html",
       "/posts/ebird-habitat-clustering/index.html",
       "/posts/spatial-clustering-pittsburgh/index.html",
       "/posts/c-s-presentation-time-series-forecasting/index.html",
