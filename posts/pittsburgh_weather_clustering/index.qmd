@@ -1,5 +1,5 @@
 ---
-title: "Clustering weather data to find seasons"
+title: "Clustering Pittsburgh weather data to find seasons"
 format:
   html:
     code-fold: true
@@ -12,15 +12,17 @@ lightbox: true
 fig-width: 7
 fig-height: 4
 fig-dpi: 300
+image: featured.png
 draft: true
 author: Conor Tompkins
 tags: [Pittsburgh, Weather, R]
 categories: [Pittsburgh, Weather, R]
+date: 2026-12-26
 ---
 
-In this follow-up on my [previous blog post](https://ctompkins.netlify.app/posts/pittsburgh_weather_pca/) I will use PCA and clustering to try to detect "seasons" of weather in Pittsburgh. I use the principle components instead of the raw data, since PCA does a good job of extracting the signal from the many weather measurements I get from OpenMeteo.
+In this follow-up on my [previous blog post](https://ctompkins.netlify.app/posts/pittsburgh_weather_pca/) I will use PCA and clustering to try to detect "seasons" of weather in Pittsburgh. I use the principal components instead of the raw daily data, since PCA does a good job of extracting the signal from the many weather measurements I get from [Open-Meteo](https://open-meteo.com/).
 
-Setup:
+## Setup
 
 ```{r}
 library(tidyverse)
@@ -72,7 +74,7 @@ weather_data <- open_dataset(weather_files) |>
 glimpse(weather_data)
 ```
 
-I use the PCA steps from the first post to create the components.
+Then, I use the PCA steps from the first post to create the components.
 
 ```{r}
 pca_inputs <- weather_data |>
@@ -192,7 +194,7 @@ fit_cluster <- function(x) {
 fitted_clusters <- cluster_specs |>
   map(fit_cluster)
 
-names(fitted_clusters)
+#names(fitted_clusters)
 ```
 
 ```{r compare_methods_plot}
@@ -330,24 +332,10 @@ hc_fit <- method_tbl |>
   pull(cluster_fit) |>
   pluck("ward.D2")
 
-str(hc_fit)
-
-# is this redundant? can i just use the fit from method_tbl?
-# hc_fit <- hier_clust(
-#   num_clusters = 4,
-#   linkage_method = "ward.D2"
-# ) |>
-#   fit(
-#     ~ pc1 + pc2 + pc3 + pc4,
-#     data = weather_data_pca |>
-#       select(year, month, pc1:pc4) |>
-#       group_by(year, month) |>
-#       slice_sample(prop = .3) |> #hclust is slow with large data, so sample
-#       ungroup() |>
-#       select(-c(year, month))
-#   )
+#str(hc_fit)
 ```
 
+Here, I  assign each day to a cluster based on the sampled fitted hierarchical clustering model.
 ```{r cluster_assignments}
 #| cache: true
 cluster_assignments <- bind_cols(
@@ -406,7 +394,9 @@ cluster_assignments |>
   )
 ```
 
-Here I relate each cluster to a "season". The biggest takeaway is that the clusters do not follow the sequential order of seasons that we typically think of. Instead, they separate days by "warm vs. cold" and "dry vs. wet". This is a consequence of the PCA algorithm, which found those to be the dominant patterns in the data.
+In this section, I map each cluster to a "season". This combination plot shows the scatter plot of the principal components, the dendrogram cut at `k == 4`, and the "cluster calendar".
+
+The biggest takeaway is that the clusters do not follow the sequential order of seasons that we typically think of. Instead, they separate days by "warm vs. cold" and "dry vs. wet". This is a consequence of the PCA algorithm, which found those to be the dominant patterns in the data.
 
 ```{r cluster-seasons}
 #| output: true
@@ -540,8 +530,12 @@ smoothed_timeline |>
   scale_fill_manual(values = cluster_pal) +
   scale_x_continuous(expand = expansion(mult = 0)) +
   scale_y_reverse(expand = expansion(mult = 0)) +
-  labs(x = "Day of year", y = "Year", fill = "Cluster")
-
+  labs(
+    x = "Day of year",
+    y = "Year",
+    fill = "Cluster",
+    title = "28 day rolling modal cluster"
+  )
 ```
 
 This shows the distribution of clusters across the year. `Winter (dry)` is the dominant cluster in the typical winter months. `Cool and wet` occurs throughout the year. `Spring/Fall` occurs on both sides of `Summer`.
@@ -598,7 +592,6 @@ cluster_summary |>
   )) +
   geom_smooth(alpha = .3) +
   geom_point(alpha = .5) +
-  #facet_wrap(vars(name), scales = "free_y", ncol = 1) +
   scale_y_percent() +
   scale_color_manual(values = cluster_pal) +
   scale_fill_manual(values = cluster_pal) +
@@ -607,43 +600,4 @@ cluster_summary |>
     panel.background = element_rect(fill = "grey"),
     panel.grid.minor = element_blank()
   )
-```
-
-```{r cluster-pca}
-#| eval: false
-cluster_assignments |>
-  ggplot(aes(pc1, pc2)) +
-  geom_point(aes(color = .cluster_label), alpha = .05) +
-  geom_label(
-    data = cluster_centroids,
-    aes(label = .cluster_label, fill = .cluster_label)
-  ) +
-  scale_color_manual(values = cluster_pal) +
-  scale_fill_manual(values = cluster_pal) +
-  labs(
-    x = pc_label("pc1") |> str_wrap(50),
-    subtitle = pc_label("pc2") |> str_wrap(50)
-  )
-
-cluster_assignments |>
-  ggplot(aes(pc1, pc3)) +
-  geom_point(aes(color = .cluster_label), alpha = .05) +
-  geom_label(
-    data = cluster_centroids,
-    aes(label = .cluster_label, fill = .cluster_label)
-  ) +
-  scale_color_manual(values = cluster_pal) +
-  scale_fill_manual(values = cluster_pal) +
-  labs(x = pc_label("pc1"), y = pc_label("pc3"))
-
-cluster_assignments |>
-  ggplot(aes(pc1, pc4)) +
-  geom_point(aes(color = .cluster_label), alpha = .05) +
-  geom_label(
-    data = cluster_centroids,
-    aes(label = .cluster_label, fill = .cluster_label)
-  ) +
-  scale_color_manual(values = cluster_pal) +
-  scale_fill_manual(values = cluster_pal) +
-  labs(x = pc_label("pc1"), y = pc_label("pc4"))
 ```
