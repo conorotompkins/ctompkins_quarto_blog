@@ -13,11 +13,11 @@ fig-width: 7
 fig-height: 4
 fig-dpi: 300
 image: featured.png
-draft: true
 author: Conor Tompkins
 tags: [Pittsburgh, Weather, R]
 categories: [Pittsburgh, Weather, R]
 date: 2026-12-26
+freeze: true
 ---
 
 In this follow-up on my [previous blog post](https://ctompkins.netlify.app/posts/pittsburgh_weather_pca/) I will use PCA and clustering to try to detect "seasons" of weather in Pittsburgh. I use the principal components instead of the raw daily data, since PCA does a good job of extracting the signal from the many weather measurements I get from [Open-Meteo](https://open-meteo.com/).
