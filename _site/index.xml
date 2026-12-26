@@ -3418,6 +3418,17 @@ background-color: null;
 font-style: inherit;">+</span></span>
 <span id="cb6-7">  <span class="fu" style="color: #4758AB;
 background-color: null;
+font-style: inherit;">geom_vline</span>(<span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">xintercept =</span> year_cutoff, <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">linetype =</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>) <span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span></span>
+<span id="cb6-8">  <span class="fu" style="color: #4758AB;
+background-color: null;
 font-style: inherit;">geom_line</span>(<span class="at" style="color: #657422;
 background-color: null;
 font-style: inherit;">linewidth =</span> <span class="dv" style="color: #AD0000;
@@ -3425,7 +3436,7 @@ background-color: null;
 font-style: inherit;">1</span>) <span class="sc" style="color: #5E5E5E;
 background-color: null;
 font-style: inherit;">+</span></span>
-<span id="cb6-8">  <span class="fu" style="color: #4758AB;
+<span id="cb6-9">  <span class="fu" style="color: #4758AB;
 background-color: null;
 font-style: inherit;">geom_point</span>(<span class="at" style="color: #657422;
 background-color: null;
@@ -3434,7 +3445,7 @@ background-color: null;
 font-style: inherit;">2</span>) <span class="sc" style="color: #5E5E5E;
 background-color: null;
 font-style: inherit;">+</span></span>
-<span id="cb6-9">  <span class="fu" style="color: #4758AB;
+<span id="cb6-10">  <span class="fu" style="color: #4758AB;
 background-color: null;
 font-style: inherit;">scale_y_percent</span>(<span class="at" style="color: #657422;
 background-color: null;
@@ -3447,30 +3458,30 @@ background-color: null;
 font-style: inherit;">7</span>)) <span class="sc" style="color: #5E5E5E;
 background-color: null;
 font-style: inherit;">+</span></span>
-<span id="cb6-10">  <span class="fu" style="color: #4758AB;
+<span id="cb6-11">  <span class="fu" style="color: #4758AB;
 background-color: null;
 font-style: inherit;">labs</span>(</span>
-<span id="cb6-11">    <span class="at" style="color: #657422;
+<span id="cb6-12">    <span class="at" style="color: #657422;
 background-color: null;
 font-style: inherit;">title =</span> <span class="st" style="color: #20794D;
 background-color: null;
 font-style: inherit;">"Summer cluster shares can move much more than the PC means"</span>,</span>
-<span id="cb6-12">    <span class="at" style="color: #657422;
+<span id="cb6-13">    <span class="at" style="color: #657422;
 background-color: null;
 font-style: inherit;">x =</span> <span class="st" style="color: #20794D;
 background-color: null;
 font-style: inherit;">"Decade"</span>,</span>
-<span id="cb6-13">    <span class="at" style="color: #657422;
+<span id="cb6-14">    <span class="at" style="color: #657422;
 background-color: null;
 font-style: inherit;">y =</span> <span class="st" style="color: #20794D;
 background-color: null;
 font-style: inherit;">"Share of summer days"</span>,</span>
-<span id="cb6-14">    <span class="at" style="color: #657422;
+<span id="cb6-15">    <span class="at" style="color: #657422;
 background-color: null;
 font-style: inherit;">color =</span> <span class="st" style="color: #20794D;
 background-color: null;
 font-style: inherit;">"Cluster"</span></span>
-<span id="cb6-15">  )</span></code></pre></div></div>
+<span id="cb6-16">  )</span></code></pre></div></div>
 </details>
 <div class="cell-output-display">
 <div id="fig-summer-shares" class="quarto-float quarto-figure quarto-figure-center anchored">

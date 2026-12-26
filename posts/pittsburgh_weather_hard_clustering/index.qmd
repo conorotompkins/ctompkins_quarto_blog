@@ -232,6 +232,7 @@ weather_clusters |>
   mutate(share = n / sum(n), .by = decade) |>
   filter(str_detect(.cluster_label, "Summer")) |>
   ggplot(aes(decade, share, color = .cluster_label, group = .cluster_label)) +
+  geom_vline(xintercept = year_cutoff, linetype = 2) +
   geom_line(linewidth = 1) +
   geom_point(size = 2) +
   scale_y_percent(limits = c(0, .7)) +
